@@ -2,7 +2,6 @@
 
 set -eu
 xlsconfig=$1
-
 # G222_G207_H3K27ac
 dataset_label=${2:-$(pwd | xargs basename)}
 config_dir="raw_configs"
@@ -10,7 +9,7 @@ output_dir="RESULTS_${dataset_label}"
 
 # R image (same path as params.rlang_sif in conf/containers.config)
 RLANG_SIF=${RLANG_SIF:-/projectnb/wax-es/routines/singularity/chipseq/rlang.sif}
-RSCRIPT="singularity exec -B /projectnb ${RLANG_SIF} Rscript"
+RSCRIPT="singularity exec -B /projectnb  --pwd $(pwd -P) ${RLANG_SIF} Rscript"
 
 echo "Copying xls config to output directory"
 mkdir -p "${output_dir}/summary/" && cp ${xlsconfig} "${output_dir}/summary/"
