@@ -24,6 +24,18 @@
 #
 # Every problem (NOT CONFIRMED or UNCERTAIN sample, MIXED condition) is one
 # line of --warnings_file.
+#
+# Optional ChIP-seq markers (--chip_counts, a second featureCounts output; skipped
+# when the option is empty or the file is empty): same two-vote logic on H3K27ac
+# marker regions, written to an extra sheet "ChIPseq markers":
+#   Y = sum of --chip_y_markers RIPPM (M vote at or above --chip_y_min_rippm),
+#   X = sum of --chip_x_markers RIPPM (F vote at or above --chip_x_min_rippm).
+# Defaults: 4 chrY regions (Uba1y region, Uty, Eif2s3y, Kdm5d) and Xist + Firre;
+# thresholds 5.09 / 8.71 are midpoints of the gap between sexes in G222/G223/G243
+# H3K27ac (mm10) samples whose sex was confirmed by chrX/chrY copy number
+# (counted with -p --countReadPairs -B -C -Q 30). The sheet also compares the
+# call with the marker-gene call above. Its problems go to --warnings_file with
+# the prefix "sex-check (ChIPseq markers)".
 #----------------------------------------------------------------------------------
 suppressPackageStartupMessages({
   library(readr)
@@ -43,6 +55,12 @@ p <- add_argument(p, "--x_marker",         help = "X-inactivation marker id", de
 p <- add_argument(p, "--y_min_rippm",      help = "summed Y-marker RIPPM at or above which the Y vote is M", type = "numeric", default = 5)
 p <- add_argument(p, "--x_min_rippm",      help = "X-marker RIPPM at or above which the X vote is F", type = "numeric", default = 5)
 p <- add_argument(p, "--min_marker_reads", help = "minimum raw reads (Y markers + X marker) for a call", type = "numeric", default = 10)
+p <- add_argument(p, "--chip_counts",      help = "optional featureCounts output of the ChIP-seq marker regions; empty = skip", default = "")
+p <- add_argument(p, "--chip_y_markers",   help = "comma-separated ChIP-seq chrY marker ids (summed)",
+                  default = "chipM01_Uba1y,chipM02_Uty,chipM03_Eif2s3y,chipM04_Kdm5d")
+p <- add_argument(p, "--chip_x_markers",   help = "comma-separated ChIP-seq chrX marker ids (summed)", default = "chipF01_Xist,chipF02_Firre")
+p <- add_argument(p, "--chip_y_min_rippm", help = "summed ChIP-seq Y RIPPM at or above which the Y vote is M", type = "numeric", default = 5.09)
+p <- add_argument(p, "--chip_x_min_rippm", help = "summed ChIP-seq X RIPPM at or above which the X vote is F", type = "numeric", default = 8.71)
 p <- add_argument(p, "--output_file",      help = "output .xlsx path", default = "sex_confirmation.xlsx")
 p <- add_argument(p, "--warnings_file",    help = "output warnings file, one line per problem", default = "sex_check_warnings.txt")
 argv <- parse_args(p)
@@ -185,10 +203,86 @@ legend_rows <- c(legend_rows, list(
 legend <- setNames(as.data.frame(do.call(rbind, legend_rows), stringsAsFactors = FALSE),
                    c("item", "value", "description"))
 
+## ---- optional: ChIP-seq marker regions ---------------------------------------
+sheets <- list(samples = per_sample, conditions = per_condition, markers = marker_sheet, legend = legend)
+chip_file <- if (is.na(argv$chip_counts)) "" else argv$chip_counts
+if (chip_file != "" && file.exists(chip_file) && file.size(chip_file) > 0) {
+  cy <- split_csv(argv$chip_y_markers)
+  cx <- split_csv(argv$chip_x_markers)
+  cfc <- read_tsv(chip_file, comment = "#", col_types = cols(.default = col_character()))
+  c_cols <- names(cfc)[7:ncol(cfc)]
+  c_ids  <- sub(argv$bam_suffix, "", basename(c_cols))
+  ccounts <- matrix(sapply(c_cols, function(col) as.numeric(cfc[[col]])), nrow = nrow(cfc), dimnames = list(cfc$Geneid, c_ids))
+  absent <- setdiff(c(cy, cx), rownames(ccounts))
+  if (length(absent) > 0) stop("ChIP-seq marker(s) not found in --chip_counts: ", paste(absent, collapse = ", "))
+  missing_counts <- setdiff(samples$sample_id, colnames(ccounts))
+  if (length(missing_counts) > 0) stop("no ChIP-seq marker counts for sample(s): ", paste(missing_counts, collapse = ", "))
+
+  craw   <- ccounts[c(cy, cx), samples$sample_id, drop = FALSE]
+  crippm <- sweep(craw, 2, nf[samples$sample_id], `*`)
+  c_y  <- colSums(crippm[cy, , drop = FALSE]);  c_x  <- colSums(crippm[cx, , drop = FALSE])
+  c_yr <- colSums(craw[cy, , drop = FALSE]);    c_xr <- colSums(craw[cx, , drop = FALSE])
+  c_call <- function(y, x, reads) {
+    if (is.na(y) || is.na(x) || reads < argv$min_marker_reads) return("UNCERTAIN")
+    y_vote <- if (y >= argv$chip_y_min_rippm) "M" else "F"
+    x_vote <- if (x >= argv$chip_x_min_rippm) "F" else "M"
+    if (y_vote == x_vote) y_vote else "UNCERTAIN"
+  }
+  c_pred <- mapply(c_call, c_y, c_x, c_yr + c_xr, USE.NAMES = FALSE)
+
+  chip_sheet <- data.frame(
+    sample_id = samples$sample_id, condition = samples$condition,
+    chip_Y_RIPPM = round(c_y, 2), chip_X_RIPPM = round(c_x, 2),
+    chip_Y_reads = as.integer(c_yr), chip_X_reads = as.integer(c_xr),
+    predicted_sex = c_pred, stringsAsFactors = FALSE, row.names = NULL)
+  if (declared) {
+    chip_sheet$sex <- samples$sex
+    chip_sheet$config_vs_prediction_sex_confirmation <- ifelse(
+      is.na(chip_sheet$sex), "NOT DECLARED", ifelse(chip_sheet$sex == chip_sheet$predicted_sex, "CONFIRMED", "NOT CONFIRMED"))
+  }
+  chip_sheet$marker_genes_predicted_sex <- per_sample$predicted_sex
+  chip_sheet$agrees_with_marker_genes <- ifelse(
+    chip_sheet$predicted_sex == "UNCERTAIN" | per_sample$predicted_sex == "UNCERTAIN", "UNCERTAIN",
+    ifelse(chip_sheet$predicted_sex == per_sample$predicted_sex, "YES", "NO"))
+  chip_sheet <- cbind(chip_sheet, setNames(as.data.frame(round(t(crippm), 2)), paste0(c(cy, cx), "_RIPPM")))
+
+  pre <- "sex-check (ChIPseq markers):"
+  if (declared) {
+    b <- chip_sheet[chip_sheet$config_vs_prediction_sex_confirmation == "NOT CONFIRMED", ]
+    warnings_out <- c(warnings_out, sprintf("%s sample %s NOT CONFIRMED - declared %s, predicted %s (chip_Y_RIPPM=%s, chip_X_RIPPM=%s)",
+                                            pre, b$sample_id, b$sex, b$predicted_sex, b$chip_Y_RIPPM, b$chip_X_RIPPM))
+  }
+  u <- chip_sheet[chip_sheet$predicted_sex == "UNCERTAIN" & (if (declared) is.na(chip_sheet$sex) else TRUE), ]
+  warnings_out <- c(warnings_out, sprintf("%s sample %s UNCERTAIN - chip_Y_RIPPM=%s, chip_X_RIPPM=%s, marker reads=%d",
+                                          pre, u$sample_id, u$chip_Y_RIPPM, u$chip_X_RIPPM, u$chip_Y_reads + u$chip_X_reads))
+  d <- chip_sheet[chip_sheet$agrees_with_marker_genes == "NO", ]
+  warnings_out <- c(warnings_out, sprintf("%s sample %s predicted %s, marker genes predict %s",
+                                          pre, d$sample_id, d$predicted_sex, d$marker_genes_predicted_sex))
+  for (cond in conditions) {
+    pr <- chip_sheet$predicted_sex[chip_sheet$condition == cond]
+    if (sum(pr == "M") > 0 && sum(pr == "F") > 0)
+      warnings_out <- c(warnings_out, sprintf("%s condition %s MIXED - %d predicted M, %d predicted F",
+                                              pre, cond, sum(pr == "M"), sum(pr == "F")))
+  }
+
+  sheets$legend <- rbind(legend, setNames(as.data.frame(do.call(rbind, list(
+    c("ChIPseq markers: counts file", basename(chip_file), "featureCounts output of the ChIP-seq marker regions (separate run)"),
+    c("ChIPseq markers: Y regions", paste(cy, collapse = ", "), "summed into chip_Y_RIPPM"),
+    c("ChIPseq markers: X regions", paste(cx, collapse = ", "), "summed into chip_X_RIPPM"),
+    c("--chip_y_min_rippm", format(argv$chip_y_min_rippm), "Y vote is M when chip_Y_RIPPM >= this value, otherwise F"),
+    c("--chip_x_min_rippm", format(argv$chip_x_min_rippm), "X vote is F when chip_X_RIPPM >= this value, otherwise M"),
+    c("ChIPseq markers: predicted_sex", "M / F / UNCERTAIN",
+      "M or F when the two votes agree; UNCERTAIN when they disagree or the raw reads (Y + X regions) are below --min_marker_reads"),
+    c("agrees_with_marker_genes", "YES / NO / UNCERTAIN", "ChIPseq markers call vs the marker-gene call of the samples sheet")
+  )), stringsAsFactors = FALSE), c("item", "value", "description")))
+  sheets[["ChIPseq markers"]] <- chip_sheet
+} else {
+  message("ChIP-seq marker part skipped (no --chip_counts or empty file)")
+}
+
 ## ---- outputs ---------------------------------------------------------------
-invisible(write_xlsx(list(samples = per_sample, conditions = per_condition,
-                markers = marker_sheet, legend = legend),
-           argv$output_file, format_headers = TRUE))
+sheets <- sheets[c(setdiff(names(sheets), "legend"), "legend")]   # legend stays last
+invisible(write_xlsx(sheets, argv$output_file, format_headers = TRUE))
 writeLines(warnings_out, argv$warnings_file)
 cat(warnings_out, sep = "\n")
 #----------------------------------------------------------------------------------

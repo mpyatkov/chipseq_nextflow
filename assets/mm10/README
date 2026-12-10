@@ -8,6 +8,12 @@
 ##                              are removed from the BAM at the first step
 ##   sex_marker_genes.saf       sex-check marker windows (featureCounts SAF, 1-based),
 ##                              lifted over from ../mm9/sex_marker_genes.saf
+##   chipseq_sex_markers.saf    H3K27ac ChIP-seq sex-marker windows (featureCounts SAF, 1-based,
+##                              4 kb centred on the marker peak): 4 chrY (Uba1y region, Uty,
+##                              Eif2s3y, Kdm5d) and 2 chrX (Xist, Firre) regions; selected from
+##                              G222/G223/G243 H3K27ac (all 6 counting methods agree), thresholds
+##                              set on samples whose sex was confirmed by chrX/chrY copy number
+##                              (see bin/sex_check_atac.R, --chip_* options)
 ##   default_tracks.txt         UCSC track lines added to every track set (mm10 .bb files)
 ##
 ## Tools: wget, bedtools, liftOver, bedToBigBed (UCSC kent utils)

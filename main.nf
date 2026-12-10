@@ -34,6 +34,8 @@ chrom_sizes          = file(g.chrom_sizes,          checkIfExists: true)
 blacklist_complement = file(g.blacklist_complement, checkIfExists: true)
 default_tracks       = file(g.default_tracks,       checkIfExists: true)
 sex_marker_genes     = file(g.sex_marker_genes,     checkIfExists: true)
+// optional (mm10 only): H3K27ac ChIP-seq sex markers; NO_FILE placeholder skips that part of the sex check
+chipseq_sex_markers  = file(g.chipseq_sex_markers ?: "${projectDir}/assets/NO_FILE", checkIfExists: true)
 
 params.bowtie2_index     = g.bowtie2_index
 params.chipseq_bam_cache = g.bam_cache
@@ -832,6 +834,7 @@ workflow {
         all_bams,
         sample_labels_config_ch,
         sex_marker_genes,
+        chipseq_sex_markers,
         RIPPM_NORM_FACTORS.out.norm_factors
     )
 
