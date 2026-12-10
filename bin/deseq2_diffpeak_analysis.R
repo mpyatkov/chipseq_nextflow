@@ -33,6 +33,7 @@ count_data <- read.table(COVERAGE_FILE,
                          header = TRUE, 
                          sep = "\t", 
                          stringsAsFactors = FALSE,
+                         check.names = FALSE,
                          comment.char = "#")
 
 
