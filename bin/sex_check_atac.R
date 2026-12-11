@@ -27,15 +27,16 @@
 #
 # Optional ChIP-seq markers (--chip_counts, a second featureCounts output; skipped
 # when the option is empty or the file is empty): same two-vote logic on H3K27ac
-# marker regions, written to an extra sheet "ChIPseq markers":
+# marker regions, written to separate sheets "ChIPseq markers", "ChIPseq conditions"
+# and "ChIPseq legend" (the marker-gene sheets above are not changed):
 #   Y = sum of --chip_y_markers RIPPM (M vote at or above --chip_y_min_rippm),
 #   X = sum of --chip_x_markers RIPPM (F vote at or above --chip_x_min_rippm).
 # Defaults: 4 chrY regions (Uba1y region, Uty, Eif2s3y, Kdm5d) and Xist + Firre;
 # thresholds 5.09 / 8.71 are midpoints of the gap between sexes in G222/G223/G243
 # H3K27ac (mm10) samples whose sex was confirmed by chrX/chrY copy number
-# (counted with -p --countReadPairs -B -C -Q 30). The sheet also compares the
-# call with the marker-gene call above. Its problems go to --warnings_file with
-# the prefix "sex-check (ChIPseq markers)".
+# (counted with -p --countReadPairs -B -C -Q 30). The ChIP-seq call uses only these
+# regions; its problems go to --warnings_file with the prefix
+# "sex-check (ChIPseq markers)".
 #----------------------------------------------------------------------------------
 suppressPackageStartupMessages({
   library(readr)
@@ -240,10 +241,6 @@ if (chip_file != "" && file.exists(chip_file) && file.size(chip_file) > 0) {
     chip_sheet$config_vs_prediction_sex_confirmation <- ifelse(
       is.na(chip_sheet$sex), "NOT DECLARED", ifelse(chip_sheet$sex == chip_sheet$predicted_sex, "CONFIRMED", "NOT CONFIRMED"))
   }
-  chip_sheet$marker_genes_predicted_sex <- per_sample$predicted_sex
-  chip_sheet$agrees_with_marker_genes <- ifelse(
-    chip_sheet$predicted_sex == "UNCERTAIN" | per_sample$predicted_sex == "UNCERTAIN", "UNCERTAIN",
-    ifelse(chip_sheet$predicted_sex == per_sample$predicted_sex, "YES", "NO"))
   chip_sheet <- cbind(chip_sheet, setNames(as.data.frame(round(t(crippm), 2)), paste0(c(cy, cx), "_RIPPM")))
 
   pre <- "sex-check (ChIPseq markers):"
@@ -255,33 +252,45 @@ if (chip_file != "" && file.exists(chip_file) && file.size(chip_file) > 0) {
   u <- chip_sheet[chip_sheet$predicted_sex == "UNCERTAIN" & (if (declared) is.na(chip_sheet$sex) else TRUE), ]
   warnings_out <- c(warnings_out, sprintf("%s sample %s UNCERTAIN - chip_Y_RIPPM=%s, chip_X_RIPPM=%s, marker reads=%d",
                                           pre, u$sample_id, u$chip_Y_RIPPM, u$chip_X_RIPPM, u$chip_Y_reads + u$chip_X_reads))
-  d <- chip_sheet[chip_sheet$agrees_with_marker_genes == "NO", ]
-  warnings_out <- c(warnings_out, sprintf("%s sample %s predicted %s, marker genes predict %s",
-                                          pre, d$sample_id, d$predicted_sex, d$marker_genes_predicted_sex))
-  for (cond in conditions) {
+  chip_conditions <- do.call(rbind, lapply(conditions, function(cond) {
     pr <- chip_sheet$predicted_sex[chip_sheet$condition == cond]
-    if (sum(pr == "M") > 0 && sum(pr == "F") > 0)
-      warnings_out <- c(warnings_out, sprintf("%s condition %s MIXED - %d predicted M, %d predicted F",
-                                              pre, cond, sum(pr == "M"), sum(pr == "F")))
-  }
+    n_m <- sum(pr == "M"); n_f <- sum(pr == "F")
+    data.frame(condition = cond, n_samples = length(pr), n_M = n_m, n_F = n_f, n_UNCERTAIN = sum(pr == "UNCERTAIN"),
+               group_sex_consistency = if (n_m > 0 && n_f > 0) "MIXED" else "CONSISTENT", stringsAsFactors = FALSE)
+  }))
+  cm <- chip_conditions[chip_conditions$group_sex_consistency == "MIXED", ]
+  warnings_out <- c(warnings_out, sprintf("%s condition %s MIXED - %d predicted M, %d predicted F",
+                                          pre, cm$condition, cm$n_M, cm$n_F))
 
-  sheets$legend <- rbind(legend, setNames(as.data.frame(do.call(rbind, list(
-    c("ChIPseq markers: counts file", basename(chip_file), "featureCounts output of the ChIP-seq marker regions (separate run)"),
-    c("ChIPseq markers: Y regions", paste(cy, collapse = ", "), "summed into chip_Y_RIPPM"),
-    c("ChIPseq markers: X regions", paste(cx, collapse = ", "), "summed into chip_X_RIPPM"),
+  chip_legend_rows <- list(
+    c("counts file", basename(chip_file), "featureCounts output of the ChIP-seq marker regions (separate run from the marker genes)"),
+    c("Y regions", paste(cy, collapse = ", "), "chrY H3K27ac regions summed into chip_Y_RIPPM"),
+    c("X regions", paste(cx, collapse = ", "), "chrX H3K27ac regions summed into chip_X_RIPPM"),
     c("--chip_y_min_rippm", format(argv$chip_y_min_rippm), "Y vote is M when chip_Y_RIPPM >= this value, otherwise F"),
     c("--chip_x_min_rippm", format(argv$chip_x_min_rippm), "X vote is F when chip_X_RIPPM >= this value, otherwise M"),
-    c("ChIPseq markers: predicted_sex", "M / F / UNCERTAIN",
-      "M or F when the two votes agree; UNCERTAIN when they disagree or the raw reads (Y + X regions) are below --min_marker_reads"),
-    c("agrees_with_marker_genes", "YES / NO / UNCERTAIN", "ChIPseq markers call vs the marker-gene call of the samples sheet")
-  )), stringsAsFactors = FALSE), c("item", "value", "description")))
-  sheets[["ChIPseq markers"]] <- chip_sheet
+    c("--min_marker_reads", format(argv$min_marker_reads), "fewer raw reads on the Y plus X regions than this gives UNCERTAIN"),
+    c("predicted_sex", "M / F / UNCERTAIN",
+      "M or F when the Y vote and the X vote agree; UNCERTAIN when they disagree or the reads are below --min_marker_reads"),
+    c("chip_Y_RIPPM / chip_X_RIPPM", "", "summed region counts x norm_factor (reads in peaks per million)"),
+    c("chip_Y_reads / chip_X_reads", "", "raw summed read pairs (featureCounts -p --countReadPairs -B -C -Q 30)"),
+    c("<region>_RIPPM", "", "RIPPM of each region"),
+    c("condition", argv$condition_col, "column of the sample labels used as condition"))
+  if (declared) chip_legend_rows <- c(chip_legend_rows, list(
+    c("sex", "M / F", "sex declared in the sample labels"),
+    c("config_vs_prediction_sex_confirmation", "CONFIRMED / NOT CONFIRMED / NOT DECLARED",
+      "CONFIRMED when sex equals predicted_sex; an UNCERTAIN prediction is NOT CONFIRMED; NOT DECLARED when sex is empty")))
+  chip_legend_rows <- c(chip_legend_rows, list(
+    c("group_sex_consistency", "CONSISTENT / MIXED", "ChIPseq conditions sheet: MIXED when the condition has both M and F predictions")))
+  # ChIP-seq results stay in their own sheets; the marker-gene sheets above are not changed
+  sheets[["ChIPseq markers"]]    <- chip_sheet
+  sheets[["ChIPseq conditions"]] <- chip_conditions
+  sheets[["ChIPseq legend"]]     <- setNames(as.data.frame(do.call(rbind, chip_legend_rows), stringsAsFactors = FALSE),
+                                             c("item", "value", "description"))
 } else {
   message("ChIP-seq marker part skipped (no --chip_counts or empty file)")
 }
 
 ## ---- outputs ---------------------------------------------------------------
-sheets <- sheets[c(setdiff(names(sheets), "legend"), "legend")]   # legend stays last
 invisible(write_xlsx(sheets, argv$output_file, format_headers = TRUE))
 writeLines(warnings_out, argv$warnings_file)
 cat(warnings_out, sep = "\n")
